@@ -95,6 +95,7 @@ model User {
   cliTokens               CliToken[]
   cliRefreshTokens        CliRefreshToken[]
   savedSections           UserSavedSection[]
+  searchHistory           SearchHistory[]
   brandKitDefault         UserBrandKit?
   savedPages              UserSavedPage[]
   templateFavorites       UserTemplateFavorite[]
@@ -123,6 +124,27 @@ model UserSettings {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("user_settings")
+}
+
+/// User-owned universal search sessions, including cited web results and
+/// workspace matches so searches can be revisited across devices.
+model SearchHistory {
+  id              String   @id @default(cuid())
+  userId          String   @map("user_id")
+  query           String
+  title           String?
+  mode            String   @default("answer")
+  answer          String   @db.Text
+  turns           Json?
+  sources         Json?
+  internalResults Json?    @map("internal_results")
+  pinned          Boolean  @default(false)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, pinned, createdAt])
+  @@map("search_history")
 }
 
 /// Stores a user's personal-access-token connection to their own GitHub

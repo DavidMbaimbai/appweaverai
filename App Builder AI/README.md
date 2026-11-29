@@ -59,6 +59,8 @@ Create a `.env` file in the project root with at least:
 ```bash
 DATABASE_URL=postgres://...
 BETTER_AUTH_URL=http://localhost:3000
+# Required for web-backed Universal Search:
+BRAVE_SEARCH_API_KEY=...
 # Amazon Bedrock (the only AI provider):
 AWS_REGION=eu-north-1
 # AWS_ACCESS_KEY_ID=...
@@ -93,6 +95,10 @@ STRIPE_PRO_4000_YEARLY_PRICE_ID=price_...
 STRIPE_BUSINESS_MONTHLY_PRICE_ID=price_...
 STRIPE_BUSINESS_YEARLY_PRICE_ID=price_...
 ```
+
+On production deploys, run `npx prisma migrate deploy` before building or starting
+the app. The deployment workflow does this automatically; configure
+`BRAVE_SEARCH_API_KEY` in the production environment so web search is available.
 
 For Stripe, create recurring monthly and yearly prices for the Builder, Pro,
 and Business products in your Stripe dashboard. Pro seat-tier prices are

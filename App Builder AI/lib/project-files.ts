@@ -1,6 +1,8 @@
+import { createReadStream } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "./prisma";
+import { getPrivateObject } from "./privacy/storage";
 
 export const PROJECT_WORKSPACE_ROOT = path.join(
   process.cwd(),
@@ -144,7 +146,7 @@ export async function readProjectFile(
     where: {
       projectId_path: { projectId, path: dbPath },
     },
-    select: { path: true },
+    select: { path: true, storageKey: true },
   });
 
   if (!record) {
@@ -152,8 +154,60 @@ export async function readProjectFile(
   }
 
   const absolute = getAbsolutePath(projectId, artifactSlug, relativePath);
-  const content = await readFile(absolute, "utf8");
-  return content;
+  try {
+    return await readFile(absolute, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return (await getPrivateObject(record.storageKey)).toString("utf8");
+  }
+}
+
+/**
+ * Searches a text project file without loading local files larger than the
+ * stream high-water mark into memory. Object-storage files use the shared
+ * private-object reader as a fallback.
+ */
+export async function findProjectFileMatch(
+  projectId: string,
+  artifactSlug: string,
+  relativePath: string,
+  terms: string[],
+) {
+  const dbPath = buildDbPath(artifactSlug, relativePath);
+  const record = await prisma.projectFile.findUnique({
+    where: { projectId_path: { projectId, path: dbPath } },
+    select: { storageKey: true },
+  });
+  if (!record) return null;
+
+  const normalizedTerms = terms.map((term) => term.toLowerCase()).filter(Boolean);
+  if (normalizedTerms.length === 0) return null;
+  const absolute = getAbsolutePath(projectId, artifactSlug, relativePath);
+
+  const findMatch = (text: string) => {
+    const lower = text.toLowerCase();
+    const term = normalizedTerms.find((candidate) => lower.includes(candidate));
+    if (!term) return null;
+    const matchIndex = lower.indexOf(term);
+    const start = Math.max(0, matchIndex - 100);
+    return text.slice(start, start + 320).replace(/\s+/g, " ").trim();
+  };
+
+  try {
+    const stream = createReadStream(absolute, { encoding: "utf8", highWaterMark: 64 * 1024 });
+    let carry = "";
+    for await (const chunk of stream) {
+      const text = carry + chunk;
+      const snippet = findMatch(text);
+      if (snippet) return snippet;
+      carry = text.slice(-127);
+    }
+    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const stored = (await getPrivateObject(record.storageKey)).toString("utf8");
+    return findMatch(stored);
+  }
 }
 
 export async function writeProjectFile({

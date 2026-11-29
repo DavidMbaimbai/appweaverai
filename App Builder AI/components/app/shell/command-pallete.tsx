@@ -104,9 +104,15 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
               ref={inputRef}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search apps"
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && query.trim()) {
+                  event.preventDefault();
+                  navigate(`/app/search?q=${encodeURIComponent(query.trim())}`);
+                }
+              }}
+              placeholder="Search anything..."
               className="w-full bg-transparent text-sm text-app-text placeholder:text-app-text-muted focus:outline-none"
-              aria-label="Search apps"
+              aria-label="Search anything"
             />
             <kbd className="hidden rounded-md border border-app-border bg-app-input-bg px-1.5 py-0.5 text-[10px] text-app-text-muted tablet-up:inline">
               esc
@@ -115,6 +121,27 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         </div>
 
         <div className="max-h-[min(60vh,420px)] overflow-y-auto py-2">
+          {query.trim() ? (
+            <div className="px-2 pb-2">
+              <button
+                type="button"
+                onClick={() => navigate(`/app/search?q=${encodeURIComponent(query.trim())}`)}
+                className="flex w-full items-center gap-3 rounded-xl bg-app-surface-active px-3 py-2.5 text-left transition-colors hover:bg-app-surface-hover">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-app-border bg-app-input-bg text-app-text-secondary">
+                  <SearchIcon />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-medium text-app-text">
+                    Search for “{query.trim()}”
+                  </span>
+                  <span className="block truncate text-xs text-app-text-muted">
+                    Search the web, your workspace, code, and conversations
+                  </span>
+                </span>
+                <ChevronIcon />
+              </button>
+            </div>
+          ) : null}
           <p className="px-4 pb-1 text-[11px] font-medium uppercase tracking-[0.08em] text-app-text-muted">
             Commands
           </p>
@@ -186,6 +213,19 @@ function ChevronIcon() {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </svg>
+  );
+}
+
+function SearchIcon() {
+  return (
+    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M10.5 18a7.5 7.5 0 1 1 0-15 7.5 7.5 0 0 1 0 15Z"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      />
+      <path d="M16 16l5 5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }
