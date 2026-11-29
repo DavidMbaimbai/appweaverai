@@ -1,12 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
-
-import { PROJECT_WORKSPACE_ROOT } from "@/lib/project-files";
 import { prisma } from "@/lib/prisma";
+import { getVideoStorageConfig, presignVideoUrl, putVideoObject } from "@/lib/video/storage";
 
-/** Directory (inside the public workspace root) that holds generated cover
- * thumbnails, kept separate from raw project source files so it's obvious
- * these are derived, publicly-servable marketing assets. */
+/** Namespace for generated cover thumbnails in object storage. */
 const PREVIEWS_DIRNAME = ".previews";
 
 function getAppUrl() {
@@ -19,7 +14,7 @@ function getAppUrl() {
 
 /**
  * Renders an artifact's live preview in a headless browser and stores a
- * JPEG thumbnail on disk, then writes the resulting URL onto
+ * JPEG thumbnail in the configured S3 media bucket, then writes the resulting URL onto
  * `Artifact.previewImageUrl` so it shows up in the Explore gallery
  * (Replit/Lovable-style automatic screenshot capture).
  *
@@ -57,12 +52,14 @@ export async function captureArtifactScreenshot(
 
     const buffer = await page.screenshot({ type: "jpeg", quality: 70 });
 
-    const dir = path.join(PROJECT_WORKSPACE_ROOT, projectId, PREVIEWS_DIRNAME);
-    await mkdir(dir, { recursive: true });
-    const filePath = path.join(dir, `${artifactId}.jpg`);
-    await writeFile(filePath, buffer);
-
-    const publicUrl = `/project-workspace/${projectId}/${PREVIEWS_DIRNAME}/${artifactId}.jpg?v=${Date.now()}`;
+    const storage = getVideoStorageConfig();
+    if (!storage.ok) throw new Error(storage.reason);
+    const key = `previews/${projectId}/${PREVIEWS_DIRNAME}/${artifactId}.jpg`;
+    await putVideoObject(key, Buffer.from(buffer), "image/jpeg");
+    const publicBase = process.env.MEDIA_PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
+    const publicUrl = publicBase
+      ? `${publicBase}/${key}?v=${Date.now()}`
+      : await presignVideoUrl(key, { expiresIn: 7 * 24 * 3600 });
 
     await prisma.artifact.update({
       where: { id: artifactId },

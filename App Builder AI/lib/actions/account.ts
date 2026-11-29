@@ -1,12 +1,11 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { writeFile, mkdir } from 'node:fs/promises';
-import path from 'node:path';
 import { requireUserId } from '@/lib/auth/require-user';
 import { slugifyUsername } from '@/lib/app-utils';
 import { prisma } from '@/lib/prisma';
 import { recordUserActivity } from '@/lib/activity/record-user-activity';
+import { getVideoStorageConfig, presignVideoUrl, putVideoObject } from '@/lib/video/storage';
 
 const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$/;
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
@@ -126,16 +125,20 @@ export async function uploadAccountAvatarAction(formData: FormData) {
           ? 'webp'
           : 'gif';
 
-  const uploadsDir = path.join(process.cwd(), 'public', 'uploads', 'avatars');
-  await mkdir(uploadsDir, { recursive: true });
-
   const filename = `${authResult.userId}.${extension}`;
-  const filepath = path.join(uploadsDir, filename);
+  const storage = getVideoStorageConfig();
+  if (!storage.ok) return { error: storage.reason };
   const bytes = Buffer.from(await file.arrayBuffer());
-
-  await writeFile(filepath, bytes);
-
-  const imageUrl = `/uploads/avatars/${filename}?v=${Date.now()}`;
+  const key = `avatars/${authResult.userId}/${filename}`;
+  try {
+    await putVideoObject(key, bytes, file.type);
+  } catch {
+    return { error: 'Image storage is unavailable. Try again shortly.' };
+  }
+  const publicBase = process.env.MEDIA_PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
+  const imageUrl = publicBase
+    ? `${publicBase}/${key}?v=${Date.now()}`
+    : await presignVideoUrl(key, { expiresIn: 7 * 24 * 3600 });
 
   await prisma.user.update({
     where: { id: authResult.userId },

@@ -10,26 +10,32 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 export const VIDEO_URL_TTL_SECONDS = 300;
 
 export function getVideoStorageConfig():
-  | { ok: true; bucket: string; region: string }
+  | { ok: true; bucket: string; region: string; endpoint?: string }
   | { ok: false; reason: string } {
-  const bucket = process.env.VIDEO_S3_BUCKET?.trim() || process.env.MARKETING_S3_BUCKET?.trim();
+  const bucket =
+    process.env.MEDIA_S3_BUCKET?.trim() ||
+    process.env.VIDEO_S3_BUCKET?.trim() ||
+    process.env.MARKETING_S3_BUCKET?.trim();
   if (!bucket) {
-    return { ok: false, reason: 'Video storage is not configured (set VIDEO_S3_BUCKET).' };
+    return { ok: false, reason: 'Media storage is not configured (set MEDIA_S3_BUCKET).' };
   }
+  const endpoint = process.env.MEDIA_S3_ENDPOINT?.trim() || process.env.R2_ENDPOINT?.trim();
   return {
     ok: true,
     bucket,
     region: process.env.VIDEO_S3_REGION?.trim() || process.env.VIDEO_BEDROCK_REGION?.trim() || 'us-east-1',
+    ...(endpoint ? { endpoint } : {}),
   };
 }
 
 let client: S3Client | undefined;
-let clientRegion: string | undefined;
+let clientKey: string | undefined;
 
-function s3(region: string) {
-  if (!client || clientRegion !== region) {
-    client = new S3Client({ region });
-    clientRegion = region;
+function s3(region: string, endpoint?: string) {
+  const key = `${region}:${endpoint ?? ''}`;
+  if (!client || clientKey !== key) {
+    client = new S3Client({ region, ...(endpoint ? { endpoint } : {}) });
+    clientKey = key;
   }
   return client;
 }
@@ -41,9 +47,9 @@ function requireConfig() {
 }
 
 export async function headVideoObject(key: string): Promise<boolean> {
-  const { bucket, region } = requireConfig();
+  const { bucket, region, endpoint } = requireConfig();
   try {
-    await s3(region).send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+    await s3(region, endpoint).send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
     return true;
   } catch (error) {
     const err = error as { name?: string; $metadata?: { httpStatusCode?: number } };
@@ -54,9 +60,9 @@ export async function headVideoObject(key: string): Promise<boolean> {
 
 /** Stored object size in bytes, or null when it does not exist. */
 export async function getVideoObjectSize(key: string): Promise<number | null> {
-  const { bucket, region } = requireConfig();
+  const { bucket, region, endpoint } = requireConfig();
   try {
-    const head = await s3(region).send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+    const head = await s3(region, endpoint).send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
     return head.ContentLength ?? null;
   } catch (error) {
     const err = error as { name?: string; $metadata?: { httpStatusCode?: number } };
@@ -66,15 +72,15 @@ export async function getVideoObjectSize(key: string): Promise<number | null> {
 }
 
 export async function putVideoObject(key: string, body: Buffer, contentType: string) {
-  const { bucket, region } = requireConfig();
-  await s3(region).send(
+  const { bucket, region, endpoint } = requireConfig();
+  await s3(region, endpoint).send(
     new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }),
   );
 }
 
 export async function getVideoObjectBytes(key: string): Promise<Buffer> {
-  const { bucket, region } = requireConfig();
-  const response = await s3(region).send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  const { bucket, region, endpoint } = requireConfig();
+  const response = await s3(region, endpoint).send(new GetObjectCommand({ Bucket: bucket, Key: key }));
   if (!response.Body) throw new Error('Stored object is empty.');
   return Buffer.from(await response.Body.transformToByteArray());
 }
@@ -83,9 +89,9 @@ export async function presignVideoUrl(
   key: string,
   options: { download?: boolean; filename?: string; expiresIn?: number } = {},
 ): Promise<string> {
-  const { bucket, region } = requireConfig();
+  const { bucket, region, endpoint } = requireConfig();
   return getSignedUrl(
-    s3(region),
+    s3(region, endpoint),
     new GetObjectCommand({
       Bucket: bucket,
       Key: key,

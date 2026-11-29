@@ -12,6 +12,7 @@ process.env.BETTER_AUTH_SECRET = 'integration-test-secret-not-for-production';
 process.env.STRIPE_SECRET_KEY = 'sk_test_integration_dummy';
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_integration_dummy';
 process.env.CRON_SECRET = 'integration-cron-secret';
+process.env.MEDIA_S3_BUCKET = 'integration-bucket';
 process.env.VIDEO_S3_BUCKET = 'integration-bucket';
 process.env.MARKETING_CREDITS_ENABLED = 'true';
 for (const name of [

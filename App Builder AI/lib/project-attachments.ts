@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { formatFileSize } from './app-utils';
 import {
@@ -9,6 +10,7 @@ import {
 } from './project-files';
 import { prisma } from './prisma';
 import { PROMPT_ATTACHMENTS_DIR } from './prompt-attachments';
+import { getVideoObjectBytes, putVideoObject } from './video/storage';
 
 const TEXT_EXTENSIONS = new Set([
   ".txt",
@@ -93,6 +95,10 @@ function uniqueFilename(filename: string, used: Set<string>) {
   return nextName;
 }
 
+function isObjectStoredMedia(mimeType: string | null | undefined) {
+  return Boolean(mimeType?.startsWith('image/') || mimeType?.startsWith('video/'));
+}
+
 export function isTextAttachmentPath(relativePath: string) {
   const extension = path.extname(relativePath).toLowerCase();
   return TEXT_EXTENSIONS.has(extension);
@@ -138,8 +144,15 @@ export async function saveReferenceAsset({
   const absolute = getAbsoluteAttachmentPath(projectId, artifactSlug, relativePath);
   const mimeType = getMimeType(filename);
 
-  await mkdir(path.dirname(absolute), { recursive: true });
-  await writeFile(absolute, content);
+  const storageKey = isObjectStoredMedia(mimeType)
+    ? `project-media/${projectId}/${artifactSlug}/${randomUUID()}-${sanitizeFilename(filename)}`
+    : `workspace/${projectId}/${artifactSlug}/${relativePath}`;
+  if (isObjectStoredMedia(mimeType)) {
+    await putVideoObject(storageKey, content, mimeType);
+  } else {
+    await mkdir(path.dirname(absolute), { recursive: true });
+    await writeFile(absolute, content);
+  }
 
   await prisma.projectFile.upsert({
     where: {
@@ -149,7 +162,7 @@ export async function saveReferenceAsset({
       projectId,
       artifactId,
       path: dbPath,
-      storageKey: `workspace/${projectId}/${artifactSlug}/${relativePath}`,
+      storageKey,
       mimeType,
       sizeBytes: content.length,
     },
@@ -187,19 +200,25 @@ export async function savePromptAttachmentsToArtifact({
     const filename = uniqueFilename(file.name, usedNames);
     const relativePath = `${PROMPT_ATTACHMENTS_DIR}/${filename}`;
     const dbPath = buildDbPath(artifactSlug, relativePath);
-    const absolute = getAbsoluteAttachmentPath(projectId, artifactSlug, relativePath);
     const bytes = Buffer.from(await file.arrayBuffer());
     const mimeType = file.type || getMimeType(filename);
-
-    await mkdir(path.dirname(absolute), { recursive: true });
-    await writeFile(absolute, bytes);
+    const storageKey = isObjectStoredMedia(mimeType)
+      ? `project-media/${projectId}/${artifactSlug}/${randomUUID()}-${sanitizeFilename(filename)}`
+      : `workspace/${projectId}/${artifactSlug}/${relativePath}`;
+    if (isObjectStoredMedia(mimeType)) {
+      await putVideoObject(storageKey, bytes, mimeType);
+    } else {
+      const absolute = getAbsoluteAttachmentPath(projectId, artifactSlug, relativePath);
+      await mkdir(path.dirname(absolute), { recursive: true });
+      await writeFile(absolute, bytes);
+    }
 
     await prisma.projectFile.create({
       data: {
         projectId,
         artifactId,
         path: dbPath,
-        storageKey: `workspace/${projectId}/${artifactSlug}/${relativePath}`,
+        storageKey,
         mimeType,
         sizeBytes: bytes.length,
       },
@@ -225,6 +244,7 @@ async function readAttachmentRecord(projectId: string, artifactSlug: string, rel
     select: {
       mimeType: true,
       sizeBytes: true,
+      storageKey: true,
     },
   });
 }
@@ -235,8 +255,14 @@ export async function readAttachmentBuffer(
   relativePath: string,
 ) {
   const absolute = getAbsoluteAttachmentPath(projectId, artifactSlug, relativePath);
-  const content = await readFile(absolute);
   const record = await readAttachmentRecord(projectId, artifactSlug, relativePath);
+  let content: Buffer;
+  try {
+    content = await readFile(absolute);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !record?.storageKey) throw error;
+    content = await getVideoObjectBytes(record.storageKey);
+  }
 
   return {
     content,

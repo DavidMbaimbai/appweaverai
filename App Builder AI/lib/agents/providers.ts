@@ -22,7 +22,7 @@ const SPECS: Spec[] = [
     note: 'WhatsApp sending is not built into the app yet; these variables are what it will need.',
   },
   { id: 'bedrock', label: 'AWS Bedrock (AI)', required: ['AWS_REGION', 'BEDROCK_MODEL_ID'], anyOf: [['AWS_ACCESS_KEY_ID', 'AWS_PROFILE', 'AWS_ROLE_ARN']] },
-  { id: 's3', label: 'S3 (media storage)', required: ['MARKETING_S3_BUCKET', 'VIDEO_S3_BUCKET'] },
+  { id: 's3', label: 'S3 (media storage)', required: ['MEDIA_S3_BUCKET'] },
   { id: 'email', label: 'Email (SMTP)', required: ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD'] },
 ];
 
