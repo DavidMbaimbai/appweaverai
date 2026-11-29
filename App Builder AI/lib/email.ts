@@ -1,6 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import nodemailer from 'nodemailer';
+import { getBundledBrandLogo, getStoredBrandLogo } from '@/lib/brand/logo';
 
 let cachedTransporter: ReturnType<typeof nodemailer.createTransport> | null =
   null;
@@ -29,24 +28,21 @@ function getTransporter() {
 /** Content-ID referenced by the branded email header (see email-templates.ts). */
 export const BRAND_LOGO_CID = 'appweaver-logo-mark';
 
-let cachedLogoBuffer: Buffer | null | undefined;
-
-function getLogoAttachment() {
-  if (cachedLogoBuffer === undefined) {
+async function getLogoAttachment() {
+  let logo: Buffer;
+  try {
+    logo = await getStoredBrandLogo();
+  } catch {
     try {
-      cachedLogoBuffer = fs.readFileSync(
-        path.join(process.cwd(), 'public', 'brand', 'logo-mark.png'),
-      );
+      logo = await getBundledBrandLogo();
     } catch {
-      cachedLogoBuffer = null;
+      return null;
     }
   }
 
-  if (!cachedLogoBuffer) return null;
-
   return {
     filename: 'logo-mark.png',
-    content: cachedLogoBuffer,
+    content: logo,
     cid: BRAND_LOGO_CID,
     contentDisposition: 'inline' as const,
   };
@@ -93,7 +89,7 @@ export async function sendEmail({
     return;
   }
 
-  const logoAttachment = getLogoAttachment();
+  const logoAttachment = await getLogoAttachment();
 
   await transporter.sendMail({
     from: from ?? process.env.SMTP_FROM ?? process.env.SMTP_USER,

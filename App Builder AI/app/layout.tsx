@@ -21,11 +21,10 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: '/icon.svg?v=2', type: 'image/svg+xml' },
-      { url: '/icon.png?v=2', type: 'image/png' },
+      { url: '/api/brand/logo?v=2', type: 'image/png' },
     ],
-    shortcut: '/favicon.ico?v=2',
-    apple: '/apple-icon.png?v=2',
+    shortcut: '/api/brand/logo?v=2',
+    apple: '/api/brand/logo?v=2',
   },
 };
 
