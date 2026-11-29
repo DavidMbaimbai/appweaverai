@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "./prisma";
-import { getPrivateObject } from "./privacy/storage";
+import { getProjectObjectStream } from "./project-storage";
 
 export const PROJECT_WORKSPACE_ROOT = path.join(
   process.cwd(),
@@ -82,6 +82,16 @@ export function normalizeRelativePath(input: string) {
   return segments.join("/");
 }
 
+export function findTextSnippet(content: string, terms: string[]) {
+  const normalizedTerms = terms.map((term) => term.toLowerCase()).filter(Boolean);
+  const lower = content.toLowerCase();
+  const term = normalizedTerms.find((candidate) => lower.includes(candidate));
+  if (!term) return null;
+  const matchIndex = lower.indexOf(term);
+  const start = Math.max(0, matchIndex - 100);
+  return content.slice(start, start + 320).replace(/\s+/g, " ").trim();
+}
+
 export function buildDbPath(artifactSlug: string, relativePath: string) {
   const normalized = normalizeRelativePath(relativePath);
   if (!normalized) {
@@ -146,7 +156,11 @@ export async function readProjectFile(
     where: {
       projectId_path: { projectId, path: dbPath },
     },
-    select: { path: true, storageKey: true },
+    select: {
+      path: true,
+      storageKey: true,
+      project: { select: { storage: true } },
+    },
   });
 
   if (!record) {
@@ -158,7 +172,13 @@ export async function readProjectFile(
     return await readFile(absolute, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return (await getPrivateObject(record.storageKey)).toString("utf8");
+    if (!record.project.storage) throw error;
+    const body = await getProjectObjectStream(record.project.storage, record.storageKey);
+    const chunks: Buffer[] = [];
+    for await (const chunk of body) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks).toString("utf8");
   }
 }
 
@@ -176,7 +196,10 @@ export async function findProjectFileMatch(
   const dbPath = buildDbPath(artifactSlug, relativePath);
   const record = await prisma.projectFile.findUnique({
     where: { projectId_path: { projectId, path: dbPath } },
-    select: { storageKey: true },
+    select: {
+      storageKey: true,
+      project: { select: { storage: true } },
+    },
   });
   if (!record) return null;
 
@@ -184,29 +207,28 @@ export async function findProjectFileMatch(
   if (normalizedTerms.length === 0) return null;
   const absolute = getAbsolutePath(projectId, artifactSlug, relativePath);
 
-  const findMatch = (text: string) => {
-    const lower = text.toLowerCase();
-    const term = normalizedTerms.find((candidate) => lower.includes(candidate));
-    if (!term) return null;
-    const matchIndex = lower.indexOf(term);
-    const start = Math.max(0, matchIndex - 100);
-    return text.slice(start, start + 320).replace(/\s+/g, " ").trim();
-  };
-
   try {
     const stream = createReadStream(absolute, { encoding: "utf8", highWaterMark: 64 * 1024 });
     let carry = "";
     for await (const chunk of stream) {
       const text = carry + chunk;
-      const snippet = findMatch(text);
+      const snippet = findTextSnippet(text, normalizedTerms);
       if (snippet) return snippet;
       carry = text.slice(-127);
     }
     return null;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    const stored = (await getPrivateObject(record.storageKey)).toString("utf8");
-    return findMatch(stored);
+    if (!record.project.storage) throw error;
+    const body = await getProjectObjectStream(record.project.storage, record.storageKey);
+    let carry = "";
+    for await (const chunk of body) {
+      const text = carry + (Buffer.isBuffer(chunk) ? chunk.toString("utf8") : chunk);
+      const snippet = findTextSnippet(text, normalizedTerms);
+      if (snippet) return snippet;
+      carry = text.slice(-127);
+    }
+    return null;
   }
 }
 
@@ -240,6 +262,10 @@ export async function writeProjectFile({
   const sizeBytes = Buffer.byteLength(content);
   const mimeType = getMimeType(normalized);
   const storageKey = `workspace/${projectId}/${artifactSlug}/${normalized}`;
+  const searchText =
+    typeof content === "string" && Buffer.byteLength(content, "utf8") <= 2_000_000
+      ? content
+      : null;
 
   const file = await prisma.projectFile.upsert({
     where: {
@@ -252,12 +278,16 @@ export async function writeProjectFile({
       storageKey,
       mimeType,
       sizeBytes,
+      searchText,
+      indexedAt: searchText ? new Date() : null,
     },
     update: {
       artifactId: artifactId ?? null,
       storageKey,
       mimeType,
       sizeBytes,
+      searchText,
+      indexedAt: searchText ? new Date() : null,
     },
     select: {
       path: true,

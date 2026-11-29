@@ -16,12 +16,21 @@ export type SearchProvider = {
 };
 
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...init,
-    signal: init?.signal ?? AbortSignal.timeout(10_000),
-  });
-  if (!response.ok) throw new Error(`Search provider failed: ${response.status}`);
-  return (await response.json()) as T;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        ...init,
+        signal: init?.signal ?? AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error(`Search provider failed: ${response.status}`);
+      return (await response.json()) as T;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * 2 ** attempt));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Search provider failed.');
 }
 
 async function documentationSearch(query: string, count: number): Promise<SearchHit[]> {
@@ -312,12 +321,25 @@ export async function searchWithProviders(
   query: string,
   count: number,
 ): Promise<{ provider: SearchProviderId; hit: SearchHit }[]> {
+  const cacheKey = `${query.trim().toLowerCase()}:${count}`;
+  const cached = providerCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.results;
   const providers = selectSearchProviders(query);
   const results = await Promise.allSettled(
-    providers.map(async (provider) => ({
-      provider: provider.id,
-      hits: await provider.search(query, count),
-    })),
+    providers.map(async (provider) => {
+      const startedAt = Date.now();
+      try {
+        return {
+          provider: provider.id,
+          hits: await provider.search(query, count),
+        };
+      } finally {
+        console.info('[search-provider]', {
+          provider: provider.id,
+          durationMs: Date.now() - startedAt,
+        });
+      }
+    }),
   );
   const seen = new Set<string>();
   const output: { provider: SearchProviderId; hit: SearchHit }[] = [];
@@ -332,5 +354,12 @@ export async function searchWithProviders(
     }
   }
 
-  return output.slice(0, Math.max(count, 1) * 2);
+  const finalResults = output.slice(0, Math.max(count, 1) * 2);
+  providerCache.set(cacheKey, { expiresAt: Date.now() + 60_000, results: finalResults });
+  return finalResults;
 }
+
+const providerCache = new Map<
+  string,
+  { expiresAt: number; results: { provider: SearchProviderId; hit: SearchHit }[] }
+>();

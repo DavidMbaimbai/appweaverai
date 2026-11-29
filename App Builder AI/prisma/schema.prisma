@@ -750,6 +750,8 @@ model ProjectFile {
   mimeType   String?  @map("mime_type")
   sizeBytes  Int      @default(0) @map("size_bytes")
   checksum   String?
+  searchText String?  @map("search_text") @db.Text
+  indexedAt  DateTime? @map("indexed_at")
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
 

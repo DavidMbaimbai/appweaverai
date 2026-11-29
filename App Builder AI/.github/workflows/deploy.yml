@@ -21,8 +21,13 @@ jobs:
             cd "/var/www/appweaverai/App Builder AI"
             git pull origin main
             npm install
+            if [ -z "${BRAVE_SEARCH_API_KEY:-}" ] && ! grep -Eq '^BRAVE_SEARCH_API_KEY=.+$' .env.local 2>/dev/null; then
+              echo "BRAVE_SEARCH_API_KEY is required for Universal Search"
+              exit 1
+            fi
             npx prisma generate
             npx prisma migrate deploy
+            npx prisma migrate status
             npm run build
             pm2 restart appweaverai --update-env
             pm2 save

@@ -1,5 +1,5 @@
 import { fetchPageText } from '@/lib/outreach/discover';
-import { findProjectFileMatch } from '@/lib/project-files';
+import { findProjectFileMatch, findTextSnippet } from '@/lib/project-files';
 import { prisma } from '@/lib/prisma';
 import { searchWithProviders, type SearchProviderId } from '@/lib/search/providers';
 
@@ -49,6 +49,7 @@ function personalizedScore(
   updatedAt: Date,
   recentSearches: Array<{ query: string; pinned: boolean }>,
   snippet?: string,
+  preferred = false,
 ) {
   const text = `${title} ${description} ${snippet ?? ''}`.toLowerCase();
   const queryText = query.toLowerCase();
@@ -63,7 +64,7 @@ function personalizedScore(
     );
     return score + (matches ? (search.pinned ? 2 : 1) : 0);
   }, 0);
-  return exactMatch + termMatches * 2 + activityScore + historyScore;
+  return exactMatch + termMatches * 2 + activityScore + historyScore + (preferred ? 5 : 0);
 }
 
 async function mapWithConcurrency<T, R>(
@@ -92,7 +93,7 @@ export async function searchWorkspace(
   const terms = searchTerms(query);
   if (terms.length === 0) return [];
 
-  const [projects, files, conversations, contentCandidates, recentSearches] = await Promise.all([
+  const [projects, files, conversations, contentCandidates, recentSearches, preferences] = await Promise.all([
     prisma.project.findMany({
       where: {
         deletedAt: null,
@@ -180,16 +181,29 @@ export async function searchWorkspace(
     }),
     prisma.projectFile.findMany({
       where: {
-        project: {
-          deletedAt: null,
-          ...projectAccess(userId),
-        },
+        AND: [
+          { project: { deletedAt: null, ...projectAccess(userId) } },
+          {
+            OR: [
+              ...terms.map((term) => ({
+                path: { contains: term, mode: 'insensitive' as const },
+              })),
+              ...terms.map((term) => ({
+                searchText: { contains: term, mode: 'insensitive' as const },
+              })),
+              { indexedAt: null },
+              { sizeBytes: { gt: 2_000_000 } },
+            ],
+          },
+        ],
       },
       select: {
         path: true,
         projectId: true,
         updatedAt: true,
         mimeType: true,
+        searchText: true,
+        sizeBytes: true,
         project: {
           select: {
             name: true,
@@ -199,6 +213,7 @@ export async function searchWorkspace(
         },
       },
       orderBy: { updatedAt: 'desc' },
+      take: 250,
     }),
     prisma.searchHistory.findMany({
       where: { userId },
@@ -206,7 +221,14 @@ export async function searchWorkspace(
       orderBy: { createdAt: 'desc' },
       take: 20,
     }),
+    prisma.userProjectPreference.findMany({
+      where: { userId, OR: [{ isPinned: true }, { lastOpenedAt: { not: null } }] },
+      select: { projectId: true, isPinned: true, lastOpenedAt: true },
+      orderBy: [{ isPinned: 'desc' }, { lastOpenedAt: 'desc' }],
+      take: 50,
+    }),
   ]);
+  const preferredProjectIds = new Set(preferences.map((preference) => preference.projectId));
 
   const contentResults = (
     await mapWithConcurrency(contentCandidates, 8, async (file) => {
@@ -222,12 +244,16 @@ export async function searchWorkspace(
         }
 
         try {
-          const snippet = await findProjectFileMatch(
-            file.projectId,
-            artifactSlug,
-            relativeParts.join('/'),
-            terms,
-          );
+          const snippet =
+            (file.searchText ? findTextSnippet(file.searchText, terms) : null) ??
+            (file.searchText
+              ? null
+              : await findProjectFileMatch(
+                  file.projectId,
+                  artifactSlug,
+                  relativeParts.join('/'),
+                  terms,
+                ));
           if (!snippet) return null;
           return {
             type: 'file' as const,
@@ -243,6 +269,7 @@ export async function searchWorkspace(
               file.updatedAt,
               recentSearches,
               snippet,
+              preferredProjectIds.has(file.projectId),
             ),
           };
         } catch (error) {
@@ -269,6 +296,8 @@ export async function searchWorkspace(
         project.description || 'AppWeaver project',
         project.updatedAt,
         recentSearches,
+        undefined,
+        preferredProjectIds.has(project.id),
       ),
     })),
     ...files.map((file) => ({
@@ -283,6 +312,8 @@ export async function searchWorkspace(
         `File in ${file.project.name}`,
         file.updatedAt,
         recentSearches,
+        undefined,
+        preferredProjectIds.has(file.projectId),
       ),
     })),
     ...contentResults,
@@ -298,6 +329,8 @@ export async function searchWorkspace(
         `Conversation in ${conversation.project.name}`,
         conversation.updatedAt,
         recentSearches,
+        undefined,
+        preferredProjectIds.has(conversation.projectId),
       ),
     })),
   ].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
@@ -321,4 +354,36 @@ export async function searchWeb(
     }),
   );
   return sources.filter((source) => source.excerpt.trim());
+}
+
+export async function rankWebSources(
+  userId: string,
+  query: string,
+  sources: UniversalSearchSource[],
+) {
+  const recentSearches = await prisma.searchHistory.findMany({
+    where: { userId },
+    select: { query: true, pinned: true },
+    orderBy: { createdAt: 'desc' },
+    take: 20,
+  });
+  const terms = searchTerms(query).map((term) => term.toLowerCase());
+  return sources
+    .map((source) => {
+      const text = `${source.title} ${source.description} ${source.excerpt}`.toLowerCase();
+      const direct = terms.filter((term) => text.includes(term)).length * 2;
+      const prior = recentSearches.reduce(
+        (score, search) =>
+          score +
+          (searchTerms(search.query).some((term) => text.includes(term.toLowerCase()))
+            ? search.pinned
+              ? 2
+              : 1
+            : 0),
+        0,
+      );
+      return { source, score: direct + prior };
+    })
+    .sort((a, b) => b.score - a.score)
+    .map(({ source }) => source);
 }

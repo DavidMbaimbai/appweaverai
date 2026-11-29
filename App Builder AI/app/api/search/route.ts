@@ -4,9 +4,11 @@ import { z } from 'zod';
 import { getCachedSession } from '@/lib/auth/cached';
 import { getAnthropicClient } from '@/lib/anthropic';
 import { prisma } from '@/lib/prisma';
+import { limitOrResponse } from '@/lib/rate-limit';
 import {
   searchWeb,
   searchWorkspace,
+  rankWebSources,
   type UniversalSearchSource,
 } from '@/lib/search/orchestrator';
 
@@ -31,6 +33,21 @@ function extractText(content: string) {
   return (match?.[1] ?? content).trim().slice(0, 12_000);
 }
 
+function validateCitations(
+  answer: string,
+  sourceCount: number,
+  internalResultCount: number,
+) {
+  return answer.replace(/\[(\d+|W\d+)\]/g, (citation, reference: string) => {
+    if (reference.startsWith('W')) {
+      const index = Number(reference.slice(1));
+      return index >= 1 && index <= internalResultCount ? citation : '';
+    }
+    const index = Number(reference);
+    return index >= 1 && index <= sourceCount ? citation : '';
+  });
+}
+
 export async function GET(request: Request) {
   const session = await getCachedSession();
   if (!session?.user?.id) {
@@ -40,6 +57,55 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const filter = url.searchParams.get('q')?.trim();
   const pinnedOnly = url.searchParams.get('pinned') === 'true';
+  const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 20) || 20, 1), 100);
+  const rawCursor = url.searchParams.get('cursor');
+  let cursor:
+    | { pinned: boolean; createdAt: Date; id: string }
+    | undefined;
+  if (rawCursor) {
+    let decoded: { pinned?: unknown; createdAt?: unknown; id?: unknown };
+    try {
+      decoded = JSON.parse(Buffer.from(rawCursor, 'base64url').toString('utf8')) as {
+        pinned?: unknown;
+        createdAt?: unknown;
+        id?: unknown;
+      };
+    } catch {
+      return NextResponse.json({ error: 'Invalid history cursor.' }, { status: 400 });
+    }
+    const date = new Date(typeof decoded?.createdAt === 'string' ? decoded.createdAt : '');
+    if (
+      typeof decoded?.id !== 'string' ||
+      Number.isNaN(date.getTime()) ||
+      typeof decoded.pinned !== 'boolean'
+    ) {
+      return NextResponse.json({ error: 'Invalid history cursor.' }, { status: 400 });
+    }
+    cursor = { pinned: decoded.pinned, createdAt: date, id: decoded.id };
+  }
+  const activeCursor = cursor;
+  const afterCursor = activeCursor
+    ? activeCursor.pinned
+      ? {
+          OR: [
+            { pinned: false },
+            {
+              pinned: true,
+              OR: [
+                { createdAt: { lt: activeCursor.createdAt } },
+                { createdAt: activeCursor.createdAt, id: { lt: activeCursor.id } },
+              ],
+            },
+          ],
+        }
+      : {
+          pinned: false,
+          OR: [
+            { createdAt: { lt: activeCursor.createdAt } },
+            { createdAt: activeCursor.createdAt, id: { lt: activeCursor.id } },
+          ],
+        }
+    : undefined;
   const history = await prisma.searchHistory.findMany({
     where: {
       userId: session.user.id,
@@ -52,9 +118,10 @@ export async function GET(request: Request) {
           }
         : {}),
       ...(pinnedOnly ? { pinned: true } : {}),
+      ...(afterCursor ?? {}),
     },
-    orderBy: [{ pinned: 'desc' }, { createdAt: 'desc' }],
-    take: 100,
+    orderBy: [{ pinned: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+    take: limit,
     select: {
       id: true,
       query: true,
@@ -69,12 +136,24 @@ export async function GET(request: Request) {
     },
   });
 
+  const lastHistory = history.length ? history[history.length - 1] : null;
+  const nextCursor =
+    lastHistory && history.length === limit
+      ? Buffer.from(
+          JSON.stringify({
+            pinned: lastHistory.pinned,
+            createdAt: lastHistory.createdAt.toISOString(),
+            id: lastHistory.id,
+          }),
+        ).toString('base64url')
+      : null;
   return NextResponse.json({
     history: history.map((item) => ({
       ...item,
       title: item.title ?? item.query,
       createdAt: item.createdAt.toISOString(),
     })),
+    nextCursor,
   });
 }
 
@@ -149,6 +228,8 @@ export async function POST(request: Request) {
   if (!session?.user?.id) {
     return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
   }
+  const limited = await limitOrResponse(`search:${session.user.id}`, 30, 60_000);
+  if (limited) return limited;
 
   const parsed = requestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
@@ -166,7 +247,11 @@ export async function POST(request: Request) {
         })),
     ]);
 
-    const usableSources = webResult.sources;
+    const usableSources = await rankWebSources(
+      session.user.id,
+      parsed.data.query,
+      webResult.sources,
+    );
     const webContext = usableSources
       .map(
         (source, index) =>
@@ -210,7 +295,9 @@ Return only the answer text wrapped in <answer>...</answer>.`,
       ],
     });
     const block = response.content.find((item) => item.type === 'text');
-    const answer = block && block.type === 'text' ? extractText(block.text) : '';
+    const answer = block && block.type === 'text'
+      ? validateCitations(extractText(block.text), usableSources.length, internalResults.length)
+      : '';
 
     const saved = await prisma.searchHistory.create({
       data: {

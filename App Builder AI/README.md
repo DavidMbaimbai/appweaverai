@@ -99,6 +99,8 @@ STRIPE_BUSINESS_YEARLY_PRICE_ID=price_...
 On production deploys, run `npx prisma migrate deploy` before building or starting
 the app. The deployment workflow does this automatically; configure
 `BRAVE_SEARCH_API_KEY` in the production environment so web search is available.
+Schedule `GET /api/cron/search-index` with `Authorization: Bearer $CRON_SECRET`
+to index existing project files in batches.
 
 For Stripe, create recurring monthly and yearly prices for the Builder, Pro,
 and Business products in your Stripe dashboard. Pro seat-tier prices are

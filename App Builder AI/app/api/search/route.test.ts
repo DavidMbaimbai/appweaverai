@@ -28,6 +28,7 @@ vi.mock('@/lib/prisma', () => ({
 vi.mock('@/lib/search/orchestrator', () => ({
   searchWeb: mocks.searchWeb,
   searchWorkspace: mocks.searchWorkspace,
+  rankWebSources: (_userId: string, _query: string, sources: unknown[]) => sources,
 }));
 
 vi.mock('@/lib/anthropic', () => ({
@@ -96,7 +97,7 @@ describe('/api/search', () => {
       content: [
         {
           type: 'text',
-          text: '<answer>Use the docs [1] and project [W1].</answer>',
+          text: '<answer>Use the docs [1] and project [W1], not [99].</answer>',
         },
       ],
     });
@@ -114,6 +115,7 @@ describe('/api/search', () => {
     expect(response.status).toBe(200);
     expect(body.answer).toContain('[1]');
     expect(body.answer).toContain('[W1]');
+    expect(body.answer).not.toContain('[99]');
     expect(mocks.historyCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({

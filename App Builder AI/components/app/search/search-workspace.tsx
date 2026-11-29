@@ -46,6 +46,8 @@ export function SearchWorkspace() {
   const [result, setResult] = useState<SearchResult | null>(null);
   const [history, setHistory] = useState<SearchHistoryItem[]>([]);
   const [historyFilter, setHistoryFilter] = useState('');
+  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [messages, setMessages] = useState<SearchTurn[]>([]);
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
@@ -54,14 +56,44 @@ export function SearchWorkspace() {
   const initialQueryHandled = useRef(false);
 
   useEffect(() => {
-    void fetch('/api/search')
+    const params = new URLSearchParams({ limit: '20' });
+    if (historyFilter.trim()) params.set('q', historyFilter.trim());
+    void fetch(`/api/search?${params}`)
       .then(async (response) => {
         if (!response.ok) return;
-        const data = (await response.json()) as { history?: SearchHistoryItem[] };
+        const data = (await response.json()) as {
+          history?: SearchHistoryItem[];
+          nextCursor?: string | null;
+        };
         setHistory(data.history ?? []);
+        setHistoryCursor(data.nextCursor ?? null);
       })
-      .catch(() => undefined);
-  }, []);
+      .catch(() => undefined)
+      .finally(() => setHistoryLoading(false));
+  }, [historyFilter]);
+
+  async function loadMoreHistory() {
+    if (!historyCursor || historyLoading) return;
+    setHistoryLoading(true);
+    try {
+      const response = await fetch(
+        `/api/search?limit=20&cursor=${encodeURIComponent(historyCursor)}${
+          historyFilter.trim() ? `&q=${encodeURIComponent(historyFilter.trim())}` : ''
+        }`,
+      );
+      if (!response.ok) throw new Error('Could not load more search history.');
+      const data = (await response.json()) as {
+        history?: SearchHistoryItem[];
+        nextCursor?: string | null;
+      };
+      setHistory((current) => [...current, ...(data.history ?? [])]);
+      setHistoryCursor(data.nextCursor ?? null);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load history.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
 
   async function search(nextQuery = query, priorMessages = messages) {
     const clean = nextQuery.trim();
@@ -294,11 +326,6 @@ export function SearchWorkspace() {
               </div>
               <div className="space-y-2">
                 {history
-                  .filter((item) =>
-                    (item.title ?? item.query)
-                      .toLowerCase()
-                      .includes(historyFilter.trim().toLowerCase()),
-                  )
                   .map((item) => (
                     <div
                       key={item.id}
@@ -331,6 +358,15 @@ export function SearchWorkspace() {
                     </div>
                   ))}
               </div>
+              {historyCursor ? (
+                <button
+                  type="button"
+                  onClick={() => void loadMoreHistory()}
+                  disabled={historyLoading}
+                  className="mt-3 text-xs text-app-text-muted hover:text-app-text disabled:opacity-50">
+                  {historyLoading ? 'Loading…' : 'Load more'}
+                </button>
+              ) : null}
             </section>
           ) : null}
 
