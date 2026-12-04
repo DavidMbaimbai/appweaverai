@@ -15,6 +15,7 @@ import {
   type LeadInput,
   type LeadStatus,
 } from './logic';
+import { verifyEmailAddress } from './email-verification';
 
 export const MAX_CSV_ROWS = 1000;
 
@@ -27,6 +28,7 @@ type UpsertOptions = { formSubmissionId?: string | null; consentText?: string | 
 /** Creates a lead or merges into the existing one with the same email (never overwrites what the lead already gave us). */
 export async function upsertLead(projectId: string, input: LeadInput, options: UpsertOptions = {}) {
   const email = normalizeEmail(input.email);
+  const verification = verifyEmailAddress(email);
   const existing = email ? await prisma.lead.findUnique({ where: { projectId_email: { projectId, email } } }) : null;
   const now = new Date();
 
@@ -38,6 +40,14 @@ export async function upsertLead(projectId: string, input: LeadInput, options: U
         phone: existing.phone || input.phone || undefined,
         utm: existing.utm ?? input.utm ?? undefined,
         notes: input.notes && !existing.notes.includes(input.notes) ? `${existing.notes}${existing.notes ? '\n' : ''}${input.notes}`.slice(0, 5000) : undefined,
+        ...(existing.emailVerificationProvider === 'local' || !existing.emailVerificationProvider
+          ? {
+              emailVerificationStatus: verification.status,
+              emailVerificationEvidence: { reason: verification.evidence },
+              emailVerificationProvider: verification.provider,
+              emailVerifiedAt: null,
+            }
+          : {}),
         ...(consentUpgrade ? { consent: true, consentAt: now, consentText: options.consentText ?? CONSENT_TEXT } : {}),
       },
     });
@@ -50,6 +60,9 @@ export async function upsertLead(projectId: string, input: LeadInput, options: U
       projectId,
       name: input.name,
       email,
+      emailVerificationStatus: verification.status,
+      emailVerificationEvidence: { reason: verification.evidence },
+      emailVerificationProvider: verification.provider,
       phone: input.phone,
       source: input.source,
       utm: input.utm ?? undefined,

@@ -8,6 +8,7 @@ import { draftFollowUp, qualifyLead } from '../leads/ai';
 import { discoverBuyers, saveDiscoveredBuyers } from '../leads/discover';
 import { sendLeadDraft } from '../leads/email';
 import { BOOKING_DURATIONS, isLeadStatus } from '../leads/logic';
+import { canReceiveOutreach, verificationSummary, verifyWithProjectProvider } from '../leads/email-verification';
 import { addFollowUp, addSlots, exportLeadsCsv, importFormSubmissions, importLeadsCsv, logActivity, setLeadStatus } from '../leads/service';
 import { suppress } from '../outreach/process';
 import { prisma } from '../prisma';
@@ -174,6 +175,10 @@ export async function draftEmailAction(leadId: string): Promise<Result> {
   const lead = userId ? await ownedLead(leadId, userId) : null;
   if (!userId || !lead) return UNAUTHORIZED;
   if (!lead.email) return { ok: false, error: 'This lead has no email address.' };
+  if (!canReceiveOutreach(lead.emailVerificationStatus)) {
+    return { ok: false, error: 'Email verification is required before drafting outreach (verified or risky only).' };
+  }
+
   const limit = await rateLimit(`lead-ai:${userId}`, 60, 60 * 60_000);
   if (!limit.ok) return { ok: false, error: `Hourly AI limit reached. Try again in ${limit.retryAfter}s.` };
   const project = await ownedProject(lead.projectId, userId);
@@ -196,6 +201,32 @@ export async function draftEmailAction(leadId: string): Promise<Result> {
   await logActivity(lead.id, 'DRAFTED', 'AI drafted a follow-up email (awaiting approval)');
   refresh();
   return { ok: true };
+}
+
+/** Re-runs the offline check. It never labels an ordinary address verified. */
+export async function verifyLeadEmailAction(leadId: string): Promise<Result<{ status: string; message: string }>> {
+  const userId = await requireUser();
+  const lead = userId ? await ownedLead(leadId, userId) : null;
+  if (!userId || !lead) return UNAUTHORIZED;
+  if (!lead.email) return { ok: false, error: 'This lead has no email address.' };
+  let result;
+  try {
+    result = await verifyWithProjectProvider(lead.projectId, lead.email);
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Email verification provider failed.' };
+  }
+  await prisma.lead.update({
+    where: { id: lead.id },
+    data: {
+      emailVerificationStatus: result.status,
+      emailVerificationEvidence: { reason: result.evidence, checkedAt: new Date().toISOString() },
+      emailVerificationProvider: result.provider,
+      emailVerifiedAt: new Date(),
+    },
+  });
+  await logActivity(lead.id, 'EMAIL_VERIFICATION', verificationSummary(result));
+  refresh();
+  return { ok: true, status: result.status, message: verificationSummary(result) };
 }
 
 export async function sendDraftAction(draftId: string, subject: string, body: string): Promise<Result> {

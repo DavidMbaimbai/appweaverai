@@ -51,12 +51,13 @@ describe('qualification input', () => {
 });
 
 describe('send guard', () => {
-  const ok = { email: 'a@b.co', consent: true, optedOut: false, suppressed: false, sentToday: 0, dailyLimit: 5, draftStatus: 'DRAFT' };
+  const ok = { email: 'a@b.co', emailVerificationStatus: 'verified', consent: true, optedOut: false, suppressed: false, sentToday: 0, dailyLimit: 5, draftStatus: 'DRAFT' };
   it('allows only consented, unsuppressed, under-limit drafts', () => {
     expect(sendBlockReason(ok)).toBeNull();
     expect(sendBlockReason({ ...ok, consent: false })).toMatch(/consent/);
     expect(sendBlockReason({ ...ok, suppressed: true })).toMatch(/opted out/);
     expect(sendBlockReason({ ...ok, sentToday: 5 })).toMatch(/limit/);
     expect(sendBlockReason({ ...ok, draftStatus: 'SENT' })).toMatch(/already/);
+    expect(sendBlockReason({ ...ok, emailVerificationStatus: 'guess' })).toMatch(/verification/);
   });
 });

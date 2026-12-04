@@ -174,6 +174,7 @@ export function basicScore(input: Record<string, string>): Qualification {
 
 export function sendBlockReason(input: {
   email: string | null;
+  emailVerificationStatus: string;
   consent: boolean;
   optedOut: boolean;
   suppressed: boolean;
@@ -183,6 +184,9 @@ export function sendBlockReason(input: {
 }): string | null {
   if (input.draftStatus !== 'DRAFT') return 'This draft was already handled.';
   if (!input.email) return 'This lead has no email address.';
+  if (input.emailVerificationStatus !== 'verified' && input.emailVerificationStatus !== 'risky') {
+    return 'Email verification is required before outreach (verified or risky only).';
+  }
   if (input.optedOut || input.suppressed) return 'This contact has opted out or is on the suppression list.';
   if (!input.consent) return 'This lead has not consented to be emailed.';
   if (input.sentToday >= input.dailyLimit) return 'Daily send limit reached for this project.';

@@ -77,6 +77,8 @@ export type InboundMessage = {
   attachments?: Array<{ type: string; url?: string; id?: string }>;
   /** Provider account the message was sent to (phone number id, page id, Twilio number); used to find the scope. */
   accountId?: string;
+  /** Optional CRM lead link, populated only by a trusted project-scoped ingestion service. */
+  leadId?: string;
   receivedAt?: Date;
   isReview?: boolean;
 };

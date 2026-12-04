@@ -6,6 +6,7 @@ import { projectAccessWhere } from '@/lib/projects/access';
 
 import { logActivity } from './service';
 import { normalizeEmail, sendBlockReason } from './logic';
+import { releaseSendSlot, reserveSendSlot, withinSendWindow } from './deliverability';
 
 export const DAILY_SEND_LIMIT = Number(process.env.LEADS_DAILY_SEND_LIMIT ?? 20);
 
@@ -35,6 +36,7 @@ export async function sendLeadDraft(userId: string, draftId: string, edits?: { s
   });
   const blocked = sendBlockReason({
     email: key,
+    emailVerificationStatus: lead.emailVerificationStatus,
     consent: lead.consent,
     optedOut: lead.optedOut,
     suppressed,
@@ -43,6 +45,9 @@ export async function sendLeadDraft(userId: string, draftId: string, edits?: { s
     draftStatus: draft.status,
   });
   if (blocked || !key) return { ok: false as const, error: blocked ?? 'No email address.' };
+  if (!withinSendWindow(new Date(), process.env.LEADS_SEND_TIME_ZONE ?? 'UTC', Number(process.env.LEADS_SEND_START_HOUR ?? 8), Number(process.env.LEADS_SEND_END_HOUR ?? 18))) {
+    return { ok: false as const, error: 'Email sends are paused outside the configured send window.' };
+  }
 
   const subject = (edits?.subject ?? draft.subject).trim().slice(0, 150);
   const body = (edits?.body ?? draft.body).trim().slice(0, 3000);
@@ -54,6 +59,11 @@ export async function sendLeadDraft(userId: string, draftId: string, edits?: { s
     data: { status: 'SENT', subject, body, approvedById: userId, sentAt: new Date() },
   });
   if (claimed.count === 0) return { ok: false as const, error: 'This draft was already handled.' };
+  const reserved = await reserveSendSlot(lead.projectId, DAILY_SEND_LIMIT);
+  if (!reserved.ok) {
+    await prisma.leadEmailDraft.update({ where: { id: draft.id }, data: { status: 'DRAFT', sentAt: null, approvedById: null } });
+    return reserved;
+  }
 
   try {
     const footer = leadFooter(key, lead.project.name);
@@ -67,6 +77,7 @@ export async function sendLeadDraft(userId: string, draftId: string, edits?: { s
     });
   } catch (error) {
     console.error('[leads] send failed:', error);
+    await releaseSendSlot(lead.projectId);
     await prisma.leadEmailDraft.update({ where: { id: draft.id }, data: { status: 'DRAFT', sentAt: null } });
     return { ok: false as const, error: 'Email could not be sent. Please try again.' };
   }

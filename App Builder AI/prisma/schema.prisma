@@ -484,6 +484,8 @@ model Project {
   brandKit          ProjectBrandKit?
   formSubmissions   ProjectFormSubmission[]
   leads             Lead[]
+  emailDeliverability ProjectEmailDeliverability?
+  deliverabilityEvents LeadDeliverabilityEvent[]
   leadSlots         LeadAvailabilitySlot[]
   growthExperiments GrowthExperiment[]
   memories          ProjectMemory[]
@@ -1728,6 +1730,7 @@ enum ProjectCampaignStatus {
   DRAFT
   SCHEDULED
   PUBLISHED
+  PAUSED
 }
 
 enum ProjectPostStatus {
@@ -1764,16 +1767,112 @@ model ProjectCampaign {
   name      String
   brief     String                @default("") @db.Text
   status    ProjectCampaignStatus @default(DRAFT)
+  timeZone  String                @default("UTC") @map("time_zone")
+  quietStartHour Int              @default(8) @map("quiet_start_hour")
+  quietEndHour   Int              @default(18) @map("quiet_end_hour")
+  dailyLimit Int                  @default(20) @map("daily_limit")
+  autopilot  Boolean              @default(false)
   createdAt DateTime              @default(now()) @map("created_at")
   updatedAt DateTime              @updatedAt @map("updated_at")
 
   user        User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
   posts       ProjectPost[]
   conversions MarketingConversionEvent[]
+  sequenceSteps CampaignSequenceStep[]
+  enrollments CampaignEnrollment[]
 
   @@index([projectId, createdAt])
   @@index([userId])
   @@map("project_campaigns")
+}
+
+enum CampaignStepKind {
+  EMAIL
+  WAIT
+}
+
+model CampaignSequenceStep {
+  id          String         @id @default(cuid())
+  campaignId  String         @map("campaign_id")
+  position    Int
+  kind        CampaignStepKind @default(EMAIL)
+  subject     String         @default("")
+  body        String         @default("") @db.Text
+  delayHours  Int            @default(0) @map("delay_hours")
+  requiresApproval Boolean    @default(true) @map("requires_approval")
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
+
+  campaign ProjectCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, position])
+  @@index([campaignId])
+  @@map("campaign_sequence_steps")
+}
+
+enum CampaignEnrollmentStatus {
+  ACTIVE
+  PAUSED
+  COMPLETED
+  STOPPED
+}
+
+model CampaignEnrollment {
+  id              String                   @id @default(cuid())
+  campaignId      String                   @map("campaign_id")
+  leadId          String                   @map("lead_id")
+  status          CampaignEnrollmentStatus @default(ACTIVE)
+  currentStep     Int                      @default(0) @map("current_step")
+  nextRunAt       DateTime                 @map("next_run_at")
+  lastDraftId     String?                  @map("last_draft_id")
+  createdAt       DateTime                 @default(now()) @map("created_at")
+  updatedAt       DateTime                 @updatedAt @map("updated_at")
+
+  campaign ProjectCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  lead     Lead            @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, leadId])
+  @@index([status, nextRunAt])
+  @@index([leadId])
+  @@map("campaign_enrollments")
+}
+
+model ProjectEmailDeliverability {
+  id              String   @id @default(cuid())
+  projectId       String   @unique @map("project_id")
+  provider        String   @default("local")
+  dailyLimit      Int      @default(20) @map("daily_limit")
+  sentCount       Int      @default(0) @map("sent_count")
+  sentDate        DateTime? @map("sent_date")
+  warmupDay       Int      @default(0) @map("warmup_day")
+  warmupDailyLimit Int     @default(10) @map("warmup_daily_limit")
+  reputationScore Int      @default(100) @map("reputation_score")
+  lastBounceAt    DateTime? @map("last_bounce_at")
+  lastComplaintAt DateTime? @map("last_complaint_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([provider])
+  @@map("project_email_deliverability")
+}
+
+model LeadDeliverabilityEvent {
+  id              String   @id @default(cuid())
+  projectId       String   @map("project_id")
+  leadId          String   @map("lead_id")
+  externalEventId String   @map("external_event_id")
+  kind            String
+  reason          String?
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  lead    Lead    @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, externalEventId])
+  @@index([leadId, createdAt])
+  @@map("lead_deliverability_events")
 }
 
 model ProjectPost {
@@ -2471,6 +2570,11 @@ model Lead {
   projectId        String    @map("project_id")
   name             String
   email            String?
+  /// verified | risky | guess | invalid; guess is the conservative default.
+  emailVerificationStatus   String    @default("guess") @map("email_verification_status")
+  emailVerificationEvidence Json?     @map("email_verification_evidence")
+  emailVerificationProvider String?   @map("email_verification_provider")
+  emailVerifiedAt           DateTime? @map("email_verified_at")
   phone            String?
   source           String    @default("manual")
   utm              Json?
@@ -2494,9 +2598,12 @@ model Lead {
   followUps  LeadFollowUp[]
   drafts     LeadEmailDraft[]
   bookings   LeadBooking[]
+  campaignEnrollments CampaignEnrollment[]
+  deliverabilityEvents LeadDeliverabilityEvent[]
 
   @@unique([projectId, email])
   @@index([projectId, status])
+  @@index([projectId, emailVerificationStatus])
   @@index([projectId, createdAt])
   @@map("leads")
 }

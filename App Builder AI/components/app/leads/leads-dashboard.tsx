@@ -19,17 +19,20 @@ import {
   qualifyLeadAction,
   sendDraftAction,
   updateLeadAction,
+  verifyLeadEmailAction,
 } from '@/lib/actions/project-leads';
 import { LEAD_STATUSES } from '@/lib/leads/logic';
 import { cancelBookingAction } from '@/lib/actions/calendar';
 import type { CalendarStatus } from '@/lib/calendar/service';
 
 import { CalendarPanel } from './calendar-panel';
+import { enrollLeadInCampaignAction, saveCampaignSequenceAction, setCampaignPausedAction } from '@/lib/actions/campaign-sequences';
 
 type LeadView = {
   id: string;
   name: string;
   email: string | null;
+  emailVerificationStatus: string;
   phone: string | null;
   source: string;
   utm: Record<string, string> | null;
@@ -85,7 +88,7 @@ function LeadCard({ lead }: { lead: LeadView }) {
         </span>
       </button>
       <div className="text-xs text-app-text-muted">
-        {lead.email ?? 'no email'} · {lead.source}
+        {lead.email ?? 'no email'} · {lead.source} · verification: {lead.emailVerificationStatus}
         {lead.utm ? ` · ${Object.values(lead.utm).join(' / ')}` : ''}
       </div>
       {open ? (
@@ -99,8 +102,11 @@ function LeadCard({ lead }: { lead: LeadView }) {
             <button className={btn} disabled={pending} onClick={() => run(() => qualifyLeadAction(lead.id))}>
               Qualify with AI
             </button>
-            <button className={btn} disabled={pending || !lead.email || lead.optedOut} onClick={() => run(() => draftEmailAction(lead.id))}>
+            <button className={btn} disabled={pending || !lead.email || lead.optedOut || !['verified', 'risky'].includes(lead.emailVerificationStatus)} onClick={() => run(() => draftEmailAction(lead.id))}>
               Draft follow-up
+            </button>
+            <button className={btn} disabled={pending || !lead.email} onClick={() => run(() => verifyLeadEmailAction(lead.id))}>
+              Re-check email
             </button>
           </div>
           {lead.scoreReasons.length ? (
@@ -126,6 +132,8 @@ function LeadCard({ lead }: { lead: LeadView }) {
                 </button>
               </div>
               {!lead.consent ? <p className="text-xs text-red-500">This lead has not consented to email; sending will be blocked.</p> : null}
+              {!['verified', 'risky'].includes(lead.emailVerificationStatus) ? <p className="text-xs text-red-500">Email verification is required before sending.</p> : null}
+              {lead.emailVerificationStatus === 'guess' ? <p className="text-xs text-app-text-muted">A provider such as Hunter, Reoon, or ZeroBounce can be connected through the verification adapter; no provider credentials are configured here.</p> : null}
             </div>
           ) : null}
 
@@ -190,6 +198,7 @@ export function LeadsDashboard({
   leads,
   slots,
   calendar,
+  campaigns,
 }: {
   projectId: string;
   projectName: string;
@@ -197,6 +206,7 @@ export function LeadsDashboard({
   leads: LeadView[];
   slots: SlotView[];
   calendar: CalendarStatus;
+  campaigns: { id: string; name: string; status: string; stepCount: number; enrolled: number }[];
 }) {
   const { pending, message, run } = useRunner();
   const [view, setView] = useState<'board' | 'list'>('board');
@@ -207,6 +217,9 @@ export function LeadsDashboard({
   const [duration, setDuration] = useState(30);
   const [origin] = useState(() => (typeof window === 'undefined' ? '' : window.location.origin));
   const [buyerTarget, setBuyerTarget] = useState('');
+  const [campaignName, setCampaignName] = useState('');
+  const [campaignSubject, setCampaignSubject] = useState('');
+  const [campaignBody, setCampaignBody] = useState('');
 
   const sources = useMemo(() => [...new Set(leads.map((l) => l.source))], [leads]);
   const filtered = useMemo(() => {
@@ -260,6 +273,26 @@ export function LeadsDashboard({
           <button className={btn} onClick={() => void download()}>Export CSV</button>
         </div>
         {message ? <p className="mt-2 text-sm text-app-text-muted">{message}</p> : null}
+      </section>
+
+      <section className={card}>
+        <h2 className="mb-2 font-display text-lg text-app-text">Email sequences</h2>
+        <p className="mb-3 text-xs text-app-text-muted">Due steps create approval-required drafts. Nothing sends automatically unless an explicit autopilot policy is configured.</p>
+        <div className="grid gap-2 tablet-up:grid-cols-3">
+          <input className={field} placeholder="Campaign name" value={campaignName} onChange={(e) => setCampaignName(e.target.value)} />
+          <input className={field} placeholder="Step subject" value={campaignSubject} onChange={(e) => setCampaignSubject(e.target.value)} />
+          <input className={field} placeholder="Step body" value={campaignBody} onChange={(e) => setCampaignBody(e.target.value)} />
+        </div>
+        <button className={btn + ' mt-2'} disabled={pending || !campaignName || !campaignSubject || !campaignBody} onClick={() => run(() => saveCampaignSequenceAction({ projectId, name: campaignName, steps: [{ subject: campaignSubject, body: campaignBody }] }))}>Create sequence</button>
+        <div className="mt-4 space-y-2">
+          {campaigns.map((campaign) => (
+            <div key={campaign.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-app-border-subtle p-2 text-sm">
+              <span className="mr-auto">{campaign.name} · {campaign.stepCount} step(s) · {campaign.enrolled} enrolled · {campaign.status}</span>
+              <button className={btn} disabled={pending} onClick={() => run(() => setCampaignPausedAction(campaign.id, campaign.status !== 'PAUSED'))}>{campaign.status === 'PAUSED' ? 'Resume' : 'Pause'}</button>
+              {leads.slice(0, 3).map((lead) => <button key={lead.id} className={btn} disabled={pending || lead.optedOut} onClick={() => run(() => enrollLeadInCampaignAction(campaign.id, lead.id))}>Enroll {lead.name}</button>)}
+            </div>
+          ))}
+        </div>
       </section>
 
       <section className={card}>

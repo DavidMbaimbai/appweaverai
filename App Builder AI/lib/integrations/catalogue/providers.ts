@@ -1200,4 +1200,28 @@ accept: 'application/json',
     docsUrl: 'https://en.wikipedia.org/wiki/Webhook',
     costNote: 'No AppWeaver fee. Failed deliveries are retried up to 6 times with backoff.',
   },
+  ...(['hunter', 'reoon', 'zerobounce'] as const).map((provider) => ({
+    id: `email-verification-${provider}`,
+    name: provider === 'zerobounce' ? 'ZeroBounce' : provider[0].toUpperCase() + provider.slice(1),
+    category: 'Email' as const,
+    description: `Verify lead email deliverability with ${provider}.`,
+    status: 'available' as const,
+    authType: 'api_key' as const,
+    mark: 'EV',
+    color: '#0f766e',
+    fields: [{ key: 'apiKey', label: 'API key', secret: true, required: true, envVar: `${provider.toUpperCase()}_API_KEY`, maxLength: 255 }],
+    scopes: ['Email verification for this project only.'],
+    docsUrl: provider === 'hunter' ? 'https://hunter.io/api-documentation' : provider === 'reoon' ? 'https://docs.reoon.com' : 'https://www.zerobounce.net/email-validation-api.html',
+    costNote: 'Provider usage is billed by the provider; AppWeaver does not claim verification without a successful provider response.',
+    test: async (c: Record<string, string>, ctx: import('./types').TestContext) => {
+      const url = provider === 'hunter'
+        ? `https://api.hunter.io/v2/account?api_key=${encodeURIComponent(c.apiKey)}`
+        : provider === 'reoon'
+          ? `https://emailverifier.reoon.com/api/v1/account?key=${encodeURIComponent(c.apiKey)}`
+          : `https://api.zerobounce.net/v2/getcredits?api_key=${encodeURIComponent(c.apiKey)}`;
+      const response = await ctx.fetch(url).catch(() => null);
+      return response?.ok ? { ok: true, message: `${provider} accepted the API key.` } : { ok: false, message: `${provider} rejected the API key.` };
+    },
+    setup: { note: SERVER_NOTE, snippet: `Use the project-scoped verification action; credentials remain server-side.` },
+  })),
 ];

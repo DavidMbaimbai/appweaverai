@@ -24,7 +24,7 @@ export default async function ProjectLeadsPage({ params }: Props) {
   // Idempotent: form submissions already in the CRM are skipped.
   await importFormSubmissions(project.id).catch(() => null);
 
-  const [leads, slots, calendar] = await Promise.all([
+  const [leads, slots, calendar, campaigns] = await Promise.all([
     prisma.lead.findMany({
       where: { projectId: project.id },
       orderBy: { createdAt: 'desc' },
@@ -42,6 +42,12 @@ export default async function ProjectLeadsPage({ params }: Props) {
       include: { booking: { select: { id: true, lead: { select: { name: true } } } } },
     }),
     calendarStatus(project.id),
+    prisma.projectCampaign.findMany({
+      where: { projectId: project.id },
+      orderBy: { updatedAt: 'desc' },
+      take: 20,
+      include: { sequenceSteps: { orderBy: { position: 'asc' }, select: { id: true, subject: true, delayHours: true } }, _count: { select: { enrollments: true } } },
+    }),
   ]);
 
   const syncs = await prisma.calendarBookingSync.findMany({ where: { bookingId: { in: slots.flatMap((s) => (s.booking ? [s.booking.id] : [])) } }, select: { bookingId: true, status: true } });
@@ -56,6 +62,7 @@ export default async function ProjectLeadsPage({ params }: Props) {
         id: l.id,
         name: l.name,
         email: l.email,
+        emailVerificationStatus: l.emailVerificationStatus,
         phone: l.phone,
         source: l.source,
         utm: (l.utm as Record<string, string> | null) ?? null,
@@ -72,6 +79,7 @@ export default async function ProjectLeadsPage({ params }: Props) {
         draft: l.drafts[0] ? { id: l.drafts[0].id, subject: l.drafts[0].subject, body: l.drafts[0].body } : null,
       }))}
       calendar={calendar}
+      campaigns={campaigns.map((c) => ({ id: c.id, name: c.name, status: c.status, stepCount: c.sequenceSteps.length, enrolled: c._count.enrollments }))}
       slots={slots.map((s) => ({ id: s.id, startsAt: s.startsAt.toISOString(), durationMin: s.durationMin, bookedBy: s.booking?.lead.name ?? null, bookingId: s.booking?.id ?? null, bookingStatus: s.booking ? (syncStatus.get(s.booking.id) ?? 'PENDING_MANUAL_CONFIRMATION') : null }))}
     />
   );

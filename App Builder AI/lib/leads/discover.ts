@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { draftFollowUp } from './ai';
 import { logActivity, upsertLead } from './service';
 import { normalizeEmail } from './logic';
+import { canReceiveOutreach, verifyEmailAddress } from './email-verification';
 
 export type BuyerCandidate = {
   name: string;
@@ -167,7 +168,7 @@ export async function saveDiscoveredBuyers(
     if (!saved.created) continue;
     found += 1;
     await logActivity(saved.id, 'DISCOVERED', `Potential buyer found from ${candidate.sourceUrl}`);
-    if (candidate.email) {
+    if (candidate.email && canReceiveOutreach(verifyEmailAddress(candidate.email).status)) {
       const lead = await prisma.lead.findUnique({ where: { id: saved.id } });
       if (lead) {
         const draft = await draftFollowUp(lead, business);
